@@ -329,6 +329,22 @@ class TestIgnitionLineTrusted(FiskerSafetyTestCase):
     for _ in range(10):
       self._rx(0x100)
     self.assertFalse(self._trusted())
+    for addr in (0x101, 0x103, 0x101, 0x103, 0x101, 0x103):
+      self._rx(addr)
+    self.assertFalse(self._trusted())
+
+  def test_addresses_past_the_fisker_table(self):
+    # above the Ocean's highest bus 0 address (0x6FD), still below the diagnostics
+    for addr in (0x6FE, 0x6FF, 0x6F0, 0x6F1, 0x6F2):
+      self._rx(addr)
+    self.assertTrue(self._trusted())
+
+  def test_diagnostics_start_at_0x700(self):
+    for addr in (0x100, 0x101, 0x103, 0x104, 0x700):
+      self._rx(addr)
+    self.assertFalse(self._trusted())
+    self._rx(0x6FF)
+    self.assertTrue(self._trusted())
 
   def test_fisker_traffic_keeps_line_untrusted(self):
     for addr, length in ((0x115, 8), (0x214, 16), (0x24C, 32), (0x318, 8), (0x6FC, 64), (0x6FD, 64), (0x020, 8)):
@@ -366,6 +382,38 @@ class TestIgnitionLineTrusted(FiskerSafetyTestCase):
     for addr in (0x100, 0x101, 0x103, 0x104, 0x105):
       self._rx(addr)
     self.assertTrue(self._trusted())
+
+
+class TestFwdModifyHook(FiskerSafetyTestCase):
+  """safety_fwd_modify_hook runs a mode's fwd_modify once, with the current time; modes without one forward as is."""
+
+  def setUp(self):
+    self.safety = libsafety_py.libsafety
+    self.safety.set_timer(1_000_000)
+
+  def test_modes_without_it_forward_unchanged(self):
+    for mode in (CarParams.SafetyModel.hyundaiCanfd, CarParams.SafetyModel.hyundai, CarParams.SafetyModel.noOutput):
+      self.safety.set_safety_hooks(mode, 0)
+      dat = bytes(range(8))
+      pkt = libsafety_py.make_CANPacket(0x1D0, 2, dat)
+      self.assertTrue(self.safety.safety_fwd_modify_hook(pkt))
+      self.assertEqual(bytes(pkt.data[0:8]), dat)
+
+  def test_uses_the_current_time(self):
+    # a candidate buffered by tx goes stale 60 ms later even if nothing else updates the safety time
+    self.safety.set_safety_hooks(CarParams.SafetyModel.fisker, 0)
+    self.safety.set_controls_allowed(True)
+    cand = bytearray(8)
+    cand[4] = 12 << 2
+    cand[5] = 0x55
+    self.safety.safety_tx_hook(libsafety_py.make_CANPacket(0x5D0, 1, bytes(cand)))
+    self.safety.set_timer(1_000_000 + 100_000)
+    oem = bytearray(8)
+    oem[4] = 12 << 2
+    oem[5] = 0xAA
+    pkt = libsafety_py.make_CANPacket(0x1D0, 2, bytes(oem))
+    self.assertTrue(self.safety.safety_fwd_modify_hook(pkt))  # disarmed: the OEM's frame passes
+    self.assertEqual(pkt.data[5], 0xAA)
 
 
 class TestFiskerHooks(FiskerSafetyTestCase):
