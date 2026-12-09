@@ -301,6 +301,73 @@ class TestFiskerIgnition(common.CanIgnitionSafetyTest):
     self.assertFalse(self.safety.get_ignition_can())
 
 
+class TestIgnitionLineTrusted(FiskerSafetyTestCase):
+  """The panda only believes the harness ignition line once bus 0 shows messages a Fisker never sends, and never once
+  the Fisker's BCM has been seen, so one device can move between the Ocean (line always high) and another car."""
+
+  def setUp(self):
+    self.safety = libsafety_py.libsafety
+    self.safety.init_tests()
+
+  def _trusted(self) -> bool:
+    return bool(self.safety.ignition_line_trusted)
+
+  def _rx(self, addr, length=8, bus=0):
+    self.safety.ignition_can_hook(common.make_msg(bus, addr, dat=bytes(length)))
+
+  def test_untrusted_at_start(self):
+    self.assertFalse(self._trusted())
+
+  def test_other_car_trusts_line(self):
+    # five different addresses the Ocean never sends
+    for i, addr in enumerate((0x100, 0x101, 0x103, 0x104, 0x105)):
+      self.assertFalse(self._trusted(), addr)
+      self._rx(addr)
+      self.assertEqual(self._trusted(), i == 4)
+
+  def test_repeats_count_once(self):
+    for _ in range(10):
+      self._rx(0x100)
+    self.assertFalse(self._trusted())
+
+  def test_fisker_traffic_keeps_line_untrusted(self):
+    for addr, length in ((0x115, 8), (0x214, 16), (0x24C, 32), (0x318, 8), (0x6FC, 64), (0x6FD, 64), (0x020, 8)):
+      self._rx(addr, length)
+    self.assertFalse(self._trusted())
+
+  def test_fisker_address_other_length_is_foreign(self):
+    for addr in (0x115, 0x116, 0x117, 0x118, 0x119):
+      self._rx(addr, 16)
+    self.assertTrue(self._trusted())
+
+  def test_diagnostics_other_buses_and_extended_ignored(self):
+    for addr in range(0x7E0, 0x7E8):
+      self._rx(addr)
+    for bus in (1, 2):
+      for addr in (0x100, 0x101, 0x103, 0x104, 0x105):
+        self._rx(addr, bus=bus)
+    for addr in (0x18DAF110, 0x18DAF111, 0x18DAF112, 0x18DAF113, 0x18DAF114):
+      self._rx(addr)
+    self.assertFalse(self._trusted())
+
+  def test_fisker_bcm_untrusts_for_good(self):
+    for addr in (0x100, 0x101, 0x103, 0x104, 0x105):
+      self._rx(addr)
+    self.assertTrue(self._trusted())
+    self._rx(0x333)
+    self.assertFalse(self._trusted())
+    for addr in (0x106, 0x107, 0x108, 0x109, 0x10A):
+      self._rx(addr)
+    self.assertFalse(self._trusted())
+
+  def test_fisker_bcm_other_bus_or_length(self):
+    self._rx(0x333, bus=2)
+    self._rx(0x333, length=16)
+    for addr in (0x100, 0x101, 0x103, 0x104, 0x105):
+      self._rx(addr)
+    self.assertTrue(self._trusted())
+
+
 class TestFiskerHooks(FiskerSafetyTestCase):
   """Signal decoding in the rx hook, actuator checks in the tx hook, and the forwarding blocks."""
 
