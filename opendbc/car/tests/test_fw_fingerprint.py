@@ -277,6 +277,7 @@ class TestFwFingerprintTiming(unittest.TestCase):
       'body': 0.1,
       'byd': 0.0,
       'chrysler': 0.3,
+      'fisker': 0.02,  # empty FW_QUERY_CONFIG.requests => ~0 query time (tol=0.05)
       'ford': 1.5,
       'honda': 0.45,
       'hyundai': 0.65,

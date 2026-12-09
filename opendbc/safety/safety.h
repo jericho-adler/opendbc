@@ -34,6 +34,7 @@
 #include "opendbc/safety/modes/psa.h"
 #include "opendbc/safety/modes/byd.h"
 #include "opendbc/safety/modes/hyundai_canfd.h"
+#include "opendbc/safety/modes/fisker.h"
 
 static bool GET_BIT(const CANPacket_t *msg, uint32_t b) {
   return ((msg->data[b / 8U] >> (b % 8U)) & 0x1U) != 0U;
@@ -366,6 +367,7 @@ static const safety_hook_config safety_hook_registry[] = {
   {SAFETY_RIVIAN, &rivian_hooks},
   {SAFETY_TESLA, &tesla_hooks},
   {SAFETY_HYUNDAI_CANFD, &hyundai_canfd_hooks},
+  {SAFETY_FISKER, &fisker_hooks},
 #ifdef ALLOW_DEBUG
   {SAFETY_MG, &mg_hooks},
   {SAFETY_CHRYSLER_CUSW, &chrysler_cusw_hooks},
@@ -441,12 +443,28 @@ bool safety_tx_hook(CANPacket_t *msg) {
 }
 
 int safety_fwd_hook(int bus_num, int addr) {
+  // sunnypilot fork: a safety mode's fwd hook can depend on time (Fisker's relays), so both copies see the same time
+  safety_ts = microsecond_timer_get();
   current_copy = &safety_b;
   int destination_bus_b = fwd_hook_copy(bus_num, addr);
   current_copy = &safety_a;
   int destination_bus = fwd_hook_copy(bus_num, addr);
   (void)safety_redundancy_check(destination_bus == destination_bus_b);
   return destination_bus;
+}
+
+// sunnypilot fork: called on a packet safety_fwd_hook allowed to forward, just before it is sent on the destination bus.
+// A safety mode may rewrite to_send->data in place (same addr, len and bus); returning false drops the forward. The
+// hook only reads the safety state (it writes its own), so unlike the others it runs once, on copy A: run on both, it
+// would rewrite the packet twice. Without the hook the packet is forwarded unchanged.
+bool safety_fwd_modify_hook(CANPacket_t *to_send) {
+  bool emit = true;
+  if (safety_setup.current_hooks->fwd_modify != NULL) {
+    safety_ts = microsecond_timer_get();
+    current_copy = &safety_a;
+    emit = safety_setup.current_hooks->fwd_modify(to_send);
+  }
+  return emit;
 }
 
 // 1Hz safety function called by main

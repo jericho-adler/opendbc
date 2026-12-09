@@ -100,6 +100,13 @@ void ignition_can_hook(const CANPacket_t *msg) {
     }
     prev_counter_psa[msg->bus] = counter;
   }
+
+  // Fisker Ocean exception: no switched ignition line on its harness
+  if (msg_matches(msg, 0x333U, 0U, 8U)) {
+    // BCM_0x333->BCM_PwrMod (21|3: data[2] bits 5..3), 4=Run. A steady 20 Hz, well inside panda's 2 s ignition timeout
+    ignition_can = ((msg->data[2] >> 3) & 0x7U) == 4U;
+    ignition_can_cnt = 0U;
+  }
 }
 
 #endif  // SAFETY_IGNITION_H

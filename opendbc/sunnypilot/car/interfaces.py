@@ -13,6 +13,7 @@ from collections.abc import Callable
 from opendbc.car import structs
 from opendbc.car.can_definitions import CanRecvCallable, CanSendCallable
 from opendbc.car.chrysler.values import ChryslerFlags
+from opendbc.car.fisker.values import FiskerSafetyFlags
 from opendbc.car.ford.values import FordFlags
 from opendbc.car.gm.values import GMFlags
 from opendbc.car.honda.values import HondaFlags
@@ -21,6 +22,7 @@ from opendbc.car.subaru.values import SubaruFlags
 from opendbc.car.toyota.values import ToyotaFlags
 from opendbc.car.volkswagen.values import VolkswagenFlags
 from opendbc.car.toyota.values import ToyotaSafetyFlags
+from opendbc.sunnypilot.car.fisker.values_ext import FiskerFlagsSP, FiskerSafetyFlagsSP
 from opendbc.sunnypilot.car.hyundai.enable_radar_tracks import enable_radar_tracks as hyundai_enable_radar_tracks
 from opendbc.sunnypilot.car.hyundai.longitudinal.helpers import LongitudinalTuningType
 from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP
@@ -41,6 +43,10 @@ TorqueFromLateralAccelCallbackTypeTorqueSpace = Callable[[LatControlInputs, stru
 
 
 class CarInterfaceBaseSP:
+  def ready_to_take_over(self, CS: structs.CarState) -> bool:
+    """card keeps the panda in pass-through (the car as stock, the comma off the bus) until this is True."""
+    return True
+
   @staticmethod
   def torque_from_lateral_accel_linear_in_torque_space(latcontrol_inputs: LatControlInputs, torque_params: structs.CarParams.LateralTorqueTuning,
                                                         gravity_adjusted: bool) -> float:
@@ -118,6 +124,7 @@ def setup_interfaces(CI, CP: structs.CarParams, CP_SP: structs.CarParamsSP,
   _initialize_radar_tracks(CP, CP_SP, can_recv, can_send)
   _initialize_stop_and_go(CP, CP_SP, params_dict)
   _initialize_toyota(CP, CP_SP, params_dict)
+  _initialize_fisker(CP, CP_SP, params_dict)
 
 
 def _initialize_custom_longitudinal_tuning(CI, CP: structs.CarParams, CP_SP: structs.CarParamsSP,
@@ -179,6 +186,61 @@ def _initialize_stop_and_go(CP: structs.CarParams, CP_SP: structs.CarParamsSP, p
       CP_SP.flags |= SubaruFlagsSP.STOP_AND_GO_MANUAL_PARKING_BRAKE.value
     if stop_and_go or stop_and_go_manual_parking_brake:
       CP_SP.safetyParam |= SubaruSafetyFlagsSP.STOP_AND_GO
+
+
+def _initialize_fisker(CP: structs.CarParams, CP_SP: structs.CarParamsSP, params_dict: dict[str, str]) -> None:
+  # Fisker Ocean: four sunnypilot UI toggles plumb through to CP_SP flags so the
+  # fiskercan packers / lat_control builder can read them per-tick. Each flag is
+  # stored in whichever polarity makes "no param present" == baseline on-vehicle
+  # behavior (see FiskerFlagsSP for the mapping).
+  if CP.brand == 'fisker':
+    # FiskerACCAutoSpeed: default '1' (on). Flag ACC_AUTO_SPEED_OFF set only when
+    # the user has explicitly turned the UI toggle OFF.
+    if int(params_dict.get("FiskerACCAutoSpeed", 1)) != 1:
+      CP_SP.flags |= FiskerFlagsSP.ACC_AUTO_SPEED_OFF.value
+
+    # FiskerACCTerrain: default '0' (off). Flag ACC_TERRAIN_ON set only when the
+    # user has explicitly turned the UI toggle ON — Terrain mode is off at
+    # baseline, so the spoof passes OEM's byte-6 bit 0 through unchanged in the
+    # default case.
+    if int(params_dict.get("FiskerACCTerrain", 0)) == 1:
+      CP_SP.flags |= FiskerFlagsSP.ACC_TERRAIN_ON.value
+
+    # FiskerLateralType: default '0' (LKA, Typ=1). Flag LAT_CTRL_LCA set only
+    # when the user has explicitly selected LCA/TJA (Typ=3). The Ocean's EPS
+    # historically only honored LKA so this is an experimental switch.
+    if int(params_dict.get("FiskerLateralType", 0)) == 1:
+      CP_SP.flags |= FiskerFlagsSP.LAT_CTRL_LCA.value
+
+    # FiskerBasicCruise: default '0' (off). For Oceans without ACC coded, whose ADAS ACC
+    # never leaves Off: the VCU's basic hold-speed cruise (VCU_0x358) engages openpilot
+    # too, in carstate and in panda safety.
+    if int(params_dict.get("FiskerBasicCruise", 0)) == 1:
+      CP_SP.flags |= FiskerFlagsSP.VCU_BASIC_CRUISE.value
+      CP_SP.safetyParam |= FiskerSafetyFlagsSP.VCU_BASIC_CRUISE
+
+    # FiskerStopAssist: default '0' (off). With the car's own ACC driving, slow for a stop sunnypilot's model
+    # predicts by lowering the ACC's request; panda only accepts that with the flag in the main safety param.
+    if int(params_dict.get("FiskerStopAssist", 0)) == 1 and not CP.openpilotLongitudinalControl:
+      CP_SP.flags |= FiskerFlagsSP.STOP_ASSIST.value
+      CP.safetyConfigs[0].safetyParam |= FiskerSafetyFlags.STOP_ASSIST.value
+
+    # The head unit's map metadata (ICC_0x362), which the ADAS reads the unit of speed-limit
+    # signs from, is blank on UK cars (km/h, no country), so 30 mph signs set ACC to 30 km/h.
+    # Panda fixes it up on its way to the ADAS; these three settings say how.
+    unit = _int_param(params_dict, "FiskerSpeedLimitUnit", 0, range(4))
+    side = _int_param(params_dict, "FiskerTrafficSide", 0, range(3))
+    country = _int_param(params_dict, "FiskerCountryCode", 0, range(1000))
+    CP_SP.safetyParam |= (unit << FiskerSafetyFlagsSP.META_UNIT_SHIFT) | (side << FiskerSafetyFlagsSP.META_SIDE_SHIFT) | \
+                         (country << FiskerSafetyFlagsSP.META_COUNTRY_SHIFT)
+
+
+def _int_param(params_dict: dict[str, str], key: str, default: int, allowed: range) -> int:
+  try:
+    value = int(params_dict.get(key, default))
+  except (TypeError, ValueError):
+    return default
+  return value if value in allowed else default
 
 
 def _initialize_toyota(CP: structs.CarParams, CP_SP: structs.CarParamsSP, params_dict: dict[str, str]) -> None:
