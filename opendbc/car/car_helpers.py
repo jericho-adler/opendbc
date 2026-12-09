@@ -12,6 +12,7 @@ from opendbc.car.values import BRANDS
 from opendbc.car.vin import get_vin, is_valid_vin, VIN_UNKNOWN
 
 from opendbc.sunnypilot.car.interfaces import setup_interfaces as sunnypilot_interfaces
+from opendbc.sunnypilot.car.fisker.detect import fisker_on_bus
 
 FRAME_FINGERPRINT = 100  # 1s
 
@@ -91,10 +92,17 @@ def fingerprint(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_mu
   disable_fw_cache = os.environ.get('DISABLE_FW_CACHE', False)
   ecu_rx_addrs = set()
 
+  fw_cached = cached_params is not None and cached_params.brand != "mock" and len(cached_params.carFw) > 0 and \
+              (cached_params.carVin != VIN_UNKNOWN or bool(os.environ.get("REPLAY"))) and not disable_fw_cache
+
+  # sunnypilot fork: the Fisker Ocean has nothing to FW query, so skip the query when bus 0 is an Ocean's
+  if not skip_fw_query and not fw_cached and (fixed_fingerprint.startswith("FISKER_") or fisker_on_bus(can_recv)):
+    carlog.warning("Fisker Ocean on the bus, skipping the FW query")
+    skip_fw_query = True
+
   start_time = time.monotonic()
   if not skip_fw_query:
-    if cached_params is not None and cached_params.brand != "mock" and len(cached_params.carFw) > 0 and \
-       (cached_params.carVin != VIN_UNKNOWN or os.environ.get("REPLAY")) and not disable_fw_cache:
+    if fw_cached:
       carlog.warning("Using cached CarParams")
       vin_rx_addr, vin_rx_bus, vin = -1, -1, cached_params.carVin
       car_fw = list(cached_params.carFw)
