@@ -79,6 +79,7 @@ float get_vehicle_speed_min(void);
 float get_vehicle_speed_max(void);
 int get_current_safety_mode(void);
 int get_current_safety_param(void);
+bool get_ignition_line_trusted(void);
 
 void set_torque_meas(int min, int max);
 int get_torque_meas_min(void);

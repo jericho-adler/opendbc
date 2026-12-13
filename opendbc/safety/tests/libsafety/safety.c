@@ -66,6 +66,10 @@ bool get_ignition_can(void){
   return ignition_can;
 }
 
+bool get_ignition_line_trusted(void){
+  return ignition_line_trusted;
+}
+
 int get_alternative_experience(void){
   return alternative_experience;
 }
@@ -335,6 +339,7 @@ void init_tests(void){
 
   ignition_can = false;
   ignition_can_cnt = 0U;
+  ignition_line_reset();
 
   // reset MADS state to prevent leaking between tests
   mads_set_system_state(false, false, false);
