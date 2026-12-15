@@ -122,6 +122,8 @@ int mutation_get_active_mutant(void);
 void ignition_can_hook(const CANPacket_t *msg);
 bool get_ignition_can(void);
 void set_ignition_can(bool c);
+void set_ignition_can_cnt(uint32_t cnt);
+uint32_t get_ignition_can_cnt(void);
 
 bool get_controls_allowed_lateral(void);
 bool get_controls_requested_lateral(void);

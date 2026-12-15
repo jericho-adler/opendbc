@@ -58,6 +58,14 @@ void set_ignition_can(bool c){
   ignition_can = c;
 }
 
+void set_ignition_can_cnt(uint32_t cnt){
+  ignition_can_cnt = cnt;
+}
+
+uint32_t get_ignition_can_cnt(void){
+  return ignition_can_cnt;
+}
+
 bool get_controls_allowed(void){
   return controls_allowed;
 }

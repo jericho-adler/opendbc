@@ -284,44 +284,86 @@ class TestFiskerCanIgnition(unittest.TestCase):
   so CAN ignition from BCM_0x333.BCM_PwrMod (bus 0) is the only thing that starts openpilot."""
 
   PWR_MOD_RUN = 4
+  COUNTER_MOD = 15  # BCM_333_AliveCounter, E2E P01: 0-14
 
   def setUp(self):
     self.safety = libsafety_py.libsafety
     self.safety.init_tests()
 
-  def _msg(self, pwr_mod, bus=0, other_bits=0x00, length=8):
+  def _msg(self, pwr_mod, counter, bus=0, other_bits=0x00, other_byte1=0x00, length=8):
     dat = bytearray(length)
+    dat[1] = other_byte1 | (counter & 0xF)  # 4-bit @ Motorola start 11 -> data[1] bits 3..0
     dat[2] = other_bits | ((pwr_mod & 0x7) << 3)  # 3-bit @ Motorola start 21 -> data[2] bits 5..3
     return common.make_msg(bus, 0x333, dat=bytes(dat))
+
+  def _rx(self, pwr_mod, counter, read=True, **kwargs) -> bool:
+    # ignition_can_cnt is panda's ignition timeout: each msg read resets it, an ignored one leaves it be
+    self.safety.set_ignition_can_cnt(1234)
+    self.safety.ignition_can_hook(self._msg(pwr_mod, counter, **kwargs))
+    self.assertEqual(read, self.safety.get_ignition_can_cnt() == 0, "msg read" if read else "msg ignored")
+    return self.safety.get_ignition_can()
 
   def test_ignition_on(self):
     for pwr_mod in range(8):
       with self.subTest(pwr_mod=pwr_mod):
-        self.safety.set_ignition_can(False)
-        self.safety.ignition_can_hook(self._msg(pwr_mod))
-        self.assertEqual(self.safety.get_ignition_can(), pwr_mod == self.PWR_MOD_RUN)
+        self.safety.init_tests()
+        self.assertFalse(self._rx(pwr_mod, 0, read=False))
+        self.assertEqual(self._rx(pwr_mod, 1), pwr_mod == self.PWR_MOD_RUN)
 
   def test_ignition_off(self):
     for pwr_mod in set(range(8)) - {self.PWR_MOD_RUN}:
       with self.subTest(pwr_mod=pwr_mod):
-        self.safety.ignition_can_hook(self._msg(self.PWR_MOD_RUN))
-        self.assertTrue(self.safety.get_ignition_can())
-        self.safety.ignition_can_hook(self._msg(pwr_mod))
-        self.assertFalse(self.safety.get_ignition_can())
+        self.safety.init_tests()
+        self._rx(self.PWR_MOD_RUN, 0, read=False)
+        self.assertTrue(self._rx(self.PWR_MOD_RUN, 1))
+        self.assertFalse(self._rx(pwr_mod, 2))
+
+  def test_counter_wrap(self):
+    for counter in range(self.COUNTER_MOD):
+      with self.subTest(counter=counter):
+        self.safety.init_tests()
+        self.assertFalse(self._rx(self.PWR_MOD_RUN, counter, read=False))
+        self.assertTrue(self._rx(self.PWR_MOD_RUN, (counter + 1) % self.COUNTER_MOD))
+
+  def test_counter_skipped_or_repeated(self):
+    # a skipped or repeated counter isn't read, and the next consecutive one is
+    for counter in range(self.COUNTER_MOD):
+      with self.subTest(counter=counter):
+        self.safety.init_tests()
+        self._rx(self.PWR_MOD_RUN, counter, read=False)
+        self.assertTrue(self._rx(self.PWR_MOD_RUN, (counter + 1) % self.COUNTER_MOD))
+        self.assertTrue(self._rx(0, (counter + 3) % self.COUNTER_MOD, read=False))
+        self.assertTrue(self._rx(0, (counter + 3) % self.COUNTER_MOD, read=False))
+        self.assertFalse(self._rx(0, (counter + 4) % self.COUNTER_MOD))
+
+  def test_counter_15_never_follows(self):
+    # E2E P01 never sends 15, so 14 -> 15 and 15 -> 0 are both breaks in the sequence
+    self._rx(self.PWR_MOD_RUN, 13, read=False)
+    self.assertTrue(self._rx(self.PWR_MOD_RUN, 14))
+    self.assertTrue(self._rx(0, 15, read=False))
+    self.assertTrue(self._rx(0, 0, read=False))
+    self.assertFalse(self._rx(0, 1))
+
+  def test_init_resets_counter(self):
+    self._rx(self.PWR_MOD_RUN, 0, read=False)
+    self.safety.init_tests()
+    self.assertFalse(self._rx(self.PWR_MOD_RUN, 1, read=False))
 
   def test_neighboring_signals_ignored(self):
-    # BCM_PwrModVld (data[2] bits 7..6) and BCM_IG1Sts (bits 2..1) share the byte
-    self.safety.ignition_can_hook(self._msg(self.PWR_MOD_RUN, other_bits=0xC7))
-    self.assertTrue(self.safety.get_ignition_can())
-    self.safety.ignition_can_hook(self._msg(3, other_bits=0xC7))
-    self.assertFalse(self.safety.get_ignition_can())
+    # BCM_PwrModVld (data[2] bits 7..6) and BCM_IG1Sts (bits 2..1) share the byte with BCM_PwrMod, and
+    # BCM_KL15_Off_Announcement (data[1] bits 5..4) shares the byte with the counter
+    for counter, (pwr_mod, on) in enumerate(((self.PWR_MOD_RUN, False), (self.PWR_MOD_RUN, True), (3, False))):
+      self.assertEqual(on, self._rx(pwr_mod, counter, read=counter > 0, other_bits=0xC7, other_byte1=0xF0))
 
   def test_other_buses_and_lengths_ignored(self):
+    # ignored outright: neither latched nor counted, so the next good msg still follows the last good one
     for bus, length in ((1, 8), (2, 8), (0, 16)):
       with self.subTest(bus=bus, length=length):
-        self.safety.set_ignition_can(False)
-        self.safety.ignition_can_hook(self._msg(self.PWR_MOD_RUN, bus=bus, length=length))
-        self.assertFalse(self.safety.get_ignition_can())
+        self.safety.init_tests()
+        self._rx(self.PWR_MOD_RUN, 0, read=False)
+        self.assertTrue(self._rx(self.PWR_MOD_RUN, 1))
+        self.assertTrue(self._rx(0, 2, read=False, bus=bus, length=length))
+        self.assertFalse(self._rx(0, 2))
 
 
 class TestIgnitionLineTrusted(unittest.TestCase):
@@ -410,9 +452,11 @@ class TestIgnitionLineTrusted(unittest.TestCase):
     # the Ocean still starts from BCM_0x333 alone, whatever came before it
     for addr in (0x100, 0x101, 0x103, 0x104, 0x105):
       self._rx(addr)
-    dat = bytearray(8)
-    dat[2] = 4 << 3
-    self.safety.ignition_can_hook(common.make_msg(0, 0x333, dat=bytes(dat)))
+    for counter in (0, 1):
+      dat = bytearray(8)
+      dat[1] = counter
+      dat[2] = 4 << 3
+      self.safety.ignition_can_hook(common.make_msg(0, 0x333, dat=bytes(dat)))
     self.assertTrue(self.safety.get_ignition_can())
     self.assertFalse(self._trusted())
 

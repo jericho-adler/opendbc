@@ -19,6 +19,8 @@ uint32_t ignition_can_cnt = 0U;
 bool ignition_line_trusted = false;
 static bool ignition_fisker_seen = false;
 static uint8_t ignition_foreign_cnt = 0U;
+// BCM_0x333's previous E2E AliveCounter, -1 if none was seen yet (see the Fisker Ocean exception below)
+static int prev_counter_fisker = -1;
 
 // every message the Fisker Ocean sends on bus 0, from its CAN fingerprints (opendbc/car/fisker/fingerprints.py), by address
 #define FISKER_BUS0_MSGS 164
@@ -96,11 +98,12 @@ static void ignition_line_check(const CANPacket_t *msg) {
   ignition_line_trusted = (ignition_foreign_cnt >= IGNITION_FOREIGN_MSGS) && !ignition_fisker_seen;
 }
 
-// for the tests; the panda never calls this, its latches only reset with it
+// for the tests; the panda never calls this, its latches and the Fisker's counter only reset with it
 void ignition_line_reset(void) {
   ignition_line_trusted = false;
   ignition_fisker_seen = false;
   ignition_foreign_cnt = 0U;
+  prev_counter_fisker = -1;
 }
 
 void ignition_can_hook(const CANPacket_t *msg) {
@@ -169,9 +172,17 @@ void ignition_can_hook(const CANPacket_t *msg) {
     // mode. BCM_0x333.BCM_PwrMod (21|3 -> data[2] bits 5..3) == 4 (Run) means the car is
     // on. 0x333 is a steady 20 Hz, so ignition_can_cnt resets well inside the main.c
     // watchdog and ignition tracks the BCM directly (no flicker once the rate is right).
+    // 0x333 is also a Ford address, so it's only read while its E2E AliveCounter
+    // (BCM_333_AliveCounter, data[1] low nibble) counts up by one, 0-14 like every E2E P01
+    // message on the Ocean.
     if ((msg->addr == 0x333U) && (len == 8)) {
-      ignition_can = ((msg->data[2] >> 3) & 0x07U) == 4U;  // BCM_PwrMod: 4 = Run
-      ignition_can_cnt = 0U;
+      int counter = msg->data[1] & 0xFU;
+
+      if ((counter == ((prev_counter_fisker + 1) % 15)) && (prev_counter_fisker != -1)) {
+        ignition_can = ((msg->data[2] >> 3) & 0x07U) == 4U;  // BCM_PwrMod: 4 = Run
+        ignition_can_cnt = 0U;
+      }
+      prev_counter_fisker = counter;
     }
   }
 
