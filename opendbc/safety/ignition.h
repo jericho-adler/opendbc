@@ -26,6 +26,7 @@ static uint8_t prev_counter_rivian = IGNITION_NO_COUNTER;
 static uint8_t prev_counter_tesla = IGNITION_NO_COUNTER;
 static uint8_t prev_counter_vw_meb = IGNITION_NO_COUNTER;
 static uint8_t prev_counter_psa[3] = {IGNITION_NO_COUNTER, IGNITION_NO_COUNTER, IGNITION_NO_COUNTER};
+static uint8_t prev_counter_fisker = IGNITION_NO_COUNTER;
 
 // ---- Whether the harness ignition line can be believed (sunnypilot fork, Fisker Ocean) ----
 // The Fisker Ocean's harness holds the ignition line high all the time, so on that car the BCM's power mode on CAN
@@ -124,6 +125,7 @@ void ignition_can_reset(void) {
   for (int i = 0; i < 3; i++) {
     prev_counter_psa[i] = IGNITION_NO_COUNTER;
   }
+  prev_counter_fisker = IGNITION_NO_COUNTER;
   // the panda never calls this (its latches only reset with it), the tests do
   ignition_line_trusted = false;
   ignition_fisker_seen = false;
@@ -199,9 +201,16 @@ void ignition_can_hook(const CANPacket_t *msg) {
 
   // Fisker Ocean exception (sunnypilot fork): no switched ignition line on its harness, see ignition_line_check
   if (msg_matches(msg, 0x333U, 0U, 8U)) {
-    // BCM_0x333->BCM_PwrMod (21|3: data[2] bits 5..3), 4=Run. A steady 20 Hz, well inside panda's 2 s ignition timeout
-    ignition_can = ((msg->data[2] >> 3) & 0x7U) == 4U;
-    ignition_can_cnt = 0U;
+    // 0x333 is also a Ford address, so only read it while its E2E AliveCounter (BCM_333_AliveCounter, data[1] low
+    // nibble) counts up by one, 0-14 like every E2E P01 message on the Ocean
+    uint8_t counter = msg->data[1] & 0xFU;
+
+    if ((prev_counter_fisker != IGNITION_NO_COUNTER) && (counter == ((prev_counter_fisker + 1U) % 15U))) {
+      // BCM_0x333->BCM_PwrMod (21|3: data[2] bits 5..3), 4=Run. A steady 20 Hz, well inside panda's 2 s ignition timeout
+      ignition_can = ((msg->data[2] >> 3) & 0x7U) == 4U;
+      ignition_can_cnt = 0U;
+    }
+    prev_counter_fisker = counter;
   }
 }
 

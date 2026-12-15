@@ -286,18 +286,33 @@ class TestFiskerIgnition(common.CanIgnitionSafetyTest):
   starts openpilot there."""
   IGNITION_VALUES = range(8)
   IGNITION_ON_VALUES = {4}  # BCM_PwrMod Run
+  IGNITION_COUNTER_MOD = 15  # BCM_333_AliveCounter, E2E P01: 0-14
 
-  def _ignition_msg(self, value, counter=None, bus=0, other_bits=0x00):
+  def _ignition_msg(self, value, counter=None, bus=0, other_bits=0x00, other_byte1=0x00):
+    assert counter is not None  # IGNITION_COUNTER_MOD is set
     dat = bytearray(8)
+    dat[1] = other_byte1 | (counter & 0xF)  # 4-bit @ Motorola start 11 -> data[1] bits 3..0
     dat[2] = other_bits | ((value & 0x7) << 3)  # 3-bit @ Motorola start 21 -> data[2] bits 5..3
     return common.make_msg(bus, 0x333, dat=bytes(dat))
 
   def test_neighboring_signals_ignored(self):
-    # BCM_PwrModVld (data[2] bits 7..6) and BCM_IG1Sts (bits 2..1) share the byte
+    # BCM_PwrModVld (data[2] bits 7..6) and BCM_IG1Sts (bits 2..1) share the byte with BCM_PwrMod, and
+    # BCM_KL15_Off_Announcement (data[1] bits 5..4) shares the byte with the counter
     self.safety.init_tests()
-    self.safety.ignition_can_hook(self._ignition_msg(4, other_bits=0xC7))
+    for counter, (value, on) in enumerate(((4, False), (4, True), (3, False))):
+      self.safety.ignition_can_hook(self._ignition_msg(value, counter, other_bits=0xC7, other_byte1=0xF0))
+      self.assertEqual(on, self.safety.get_ignition_can())
+
+  def test_counter_15_never_follows(self):
+    # E2E P01 never sends 15, so 14 -> 15 and 15 -> 0 are both breaks in the sequence
+    self.safety.init_tests()
+    for counter in (13, 14):
+      self.safety.ignition_can_hook(self._ignition_msg(4, counter))
     self.assertTrue(self.safety.get_ignition_can())
-    self.safety.ignition_can_hook(self._ignition_msg(3, other_bits=0xC7))
+    for counter in (15, 0):
+      self.safety.ignition_can_hook(self._ignition_msg(0, counter))
+      self.assertTrue(self.safety.get_ignition_can())
+    self.safety.ignition_can_hook(self._ignition_msg(0, 1))
     self.assertFalse(self.safety.get_ignition_can())
 
 
